@@ -21,17 +21,12 @@ class Utils
     ret = system("scp -r -i /root/.ssh/rsa -o StrictHostKeyChecking=no -o PasswordAuthentication=no #{path} root@#{node}:#{target}")
   end
 
-  def get_consul_members
-    nodes = []
-    uri = URI.parse("http://localhost:8500/v1/agent/members")
-    response = Net::HTTP.get_response(uri)
-    if response.code == "200"
-      ret = JSON.parse(response.body)
-      ret.map { |member| nodes << member["Name"]}
-      return nodes
-    else
-      []
-    end
+  # Managers of the cluster (serf members, without the ones that left)
+  def get_cluster_members
+    members = JSON.parse(`serf members -format json 2>/dev/null`)
+    members['members'].reject { |member| member['status'] == 'left' }.map { |member| member['name'] }
+  rescue StandardError
+    []
   end
 
   # get node information from chef
@@ -50,7 +45,7 @@ class Utils
   # check if the parameter node is in the list of nodes
   def check_nodes(node)
     nodes = []
-    all_nodes = get_consul_members
+    all_nodes = get_cluster_members
     if (node.downcase != "all")
       nodes << node if all_nodes.include? node
     else

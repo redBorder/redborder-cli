@@ -47,7 +47,7 @@ class MemcachedStatusCmd < CmdParse::Command
   def execute()
     hosts = []
     utils = Utils.instance
-    nodes = utils.get_consul_members
+    nodes = utils.get_cluster_members
 
     nodes.each do |node|
       node_info = utils.get_node(node)
