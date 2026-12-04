@@ -32,7 +32,11 @@ class SetupScriptCmd < CmdParse::Command
     end
     args = @script_args.dup
     args << '-f' if @force
-    exit(1) unless system(@script, *args)
+    ret = system(@script, *args)
+    if ret.nil?
+      puts "Error: #{@script} could not be executed (is #{ENV['RBBIN'] || '/usr/lib/redborder/bin'}/#{@script} missing? try 'rb_rubywrapper.sh -c')"
+    end
+    exit(1) unless ret
   end
 end
 
