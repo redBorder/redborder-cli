@@ -17,7 +17,7 @@ _rbcli()
     node_opts="list execute copy"
     rails_opts="console"
     service_opts="list enable disable start stop all"
-    setup_opts="wizard"
+    setup_opts="wizard network dns segments"
 #    test_opts="sub"
     vortex_opts="status pipelines pipeline"
     zookeeper_opts="status clean"
