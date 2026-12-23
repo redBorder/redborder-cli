@@ -1,3 +1,5 @@
+require "#{File.dirname(__FILE__)}/utils.rb" # same path as rbcli.rb, not the real one: loaded once
+
 
 class ZookeeperCmd < CmdParse::Command
   def initialize
@@ -8,14 +10,99 @@ class ZookeeperCmd < CmdParse::Command
   end
 end
 
+# rbcli zookeeper status [<node>|all]: without node, zkServer.sh status of this node (as before).
+# With <node>|all, a table with the mode, myid, zxid and servers of zoo.cfg of every manager, and
+# the problems of the ensemble (no leader, several leaders, different zoo.cfg...)
 class ZookeeperStatusCmd < CmdParse::Command
   def initialize
+    $parser.data[:no_color] = false
     super('status', takes_commands: false)
-    short_desc('shows status of zookeeper service')
+    short_desc('Status of zookeeper: of this node, of a manager (<node>) or of the ensemble (all)')
+    options.on('-n', '--no-color', 'Print without colors') { $parser.data[:no_color] = true }
   end
 
-  def execute()
-    system("/usr/bin/zkServer.sh status")
+  def execute(node = nil)
+    return system('/usr/bin/zkServer.sh status') if node.nil?
+
+    utils = Utils.instance
+    utils.require_manager!('rbcli zookeeper status')
+    nodes = utils.nodes_arg(node)
+    p = Utils::LINE_PREFIX
+    script = <<~BASH
+      cfg=/etc/zookeeper/zoo.cfg
+      if [ ! -f $cfg ]; then echo "#{p}none"; exit 0; fi
+      dir=$(grep -E '^dataDir=' $cfg | cut -d= -f2)
+      port=$(grep -E '^clientPort=' $cfg | cut -d= -f2)
+      echo "#{p}myid|$(cat $dir/myid 2>/dev/null)"
+      echo "#{p}servers|$(grep -E '^server\.[0-9]+=' $cfg | sed -E 's/:[0-9]+:[0-9]+.*$//' | sort -t. -k2 -n | paste -sd, -)"
+      echo "#{p}active|$(systemctl is-active zookeeper 2>/dev/null)"
+      echo srvr | timeout 5 nc -w 3 127.0.0.1 ${port:-2181} 2>/dev/null | while IFS=: read -r k v; do
+        case "$k" in Mode|Zxid|Connections|Outstanding|Latency*) echo "#{p}srvr|$k|$(echo $v | xargs)";; esac
+      done
+    BASH
+    remote = utils.run_on_managers(nodes, script)
+
+    problems = []
+    rows = []
+    data = {}
+    remote.each do |host, (lines, error)|
+      if error
+        rows << [host, ['unreachable', :red], '-', '-', '-', '-', '-']
+        problems << "#{host} could not be checked: #{error}"
+        next
+      end
+      if lines.any? { |l| l[0] == 'none' }
+        rows << [host, 'not installed', '-', '-', '-', '-', '-']
+        next
+      end
+      h = { myid: '', servers: '', active: '', srvr: {} }
+      lines.each do |l|
+        case l[0]
+        when 'myid' then h[:myid] = l[1]
+        when 'servers' then h[:servers] = l[1]
+        when 'active' then h[:active] = l[1]
+        when 'srvr' then h[:srvr][l[1]] = l[2]
+        end
+      end
+      data[host] = h
+      mode = h[:srvr]['Mode']
+      mode_cell = case mode
+                  when 'leader' then ['leader', :green]
+                  when 'follower', 'standalone' then mode
+                  when nil then [h[:active] == 'active' ? 'not answering' : h[:active].to_s, :red]
+                  else [mode, :yellow]
+                  end
+      problems << "#{host}: zookeeper #{mode_cell[0]}" if mode.nil?
+      expected = h[:servers].split(',').find { |s| s.end_with?("=#{host}.node") }
+      if expected && expected[/server\.(\d+)=/, 1] != h[:myid]
+        problems << "#{host}: myid #{h[:myid]} but zoo.cfg has #{expected}"
+      end
+      rows << [host, mode_cell, h[:myid], h[:srvr]['Zxid'] || '-', h[:srvr]['Connections'] || '-',
+               h[:srvr]['Outstanding'] || '-', h[:servers].gsub('.node', '').gsub(',', ' ')]
+    end
+
+    RbcliTable.print_table(['Manager', 'Mode', 'myid', 'Zxid', 'Connections', 'Outstanding', 'Servers (zoo.cfg)'], rows)
+
+    if node.downcase == 'all'
+      modes = data.values.map { |h| h[:srvr]['Mode'] }
+      leaders = modes.count('leader')
+      problems << 'no leader in the ensemble' if leaders.zero? && !modes.include?('standalone')
+      problems << "#{leaders} leaders in the ensemble" if leaders > 1
+      configs = data.values.map { |h| h[:servers] }.uniq
+      problems << 'the managers have different servers in zoo.cfg' if configs.size > 1
+      members = data.values.first && data.values.first[:servers].split(',').size
+      if members && members.positive? && data.size >= members && members.even?
+        problems << "#{members} servers in the ensemble: it tolerates #{(members - 1) / 2} down, " \
+                    "the same as #{members - 1} server#{members - 1 == 1 ? '' : 's'} (an odd number is better)"
+      end
+    end
+
+    if problems.empty?
+      RbcliTable.status_line(:ok, 'no problems found')
+    else
+      problems.each { |pr| RbcliTable.status_line(pr.start_with?(/\d+ servers in/) ? :warning : :error, pr) }
+      exit 1 if problems.any? { |pr| !pr.start_with?(/\d+ servers in/) }
+    end
   end
 end
 

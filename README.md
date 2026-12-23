@@ -65,3 +65,28 @@ rbcli update --release 26.06.21 --yes          # unattended update
 rbcli update --mirror packages-sc.redborder.com  # use a mirror of the packages host
 ```
 If the installed repo already points to a mirror, that mirror is used by default.
+
+## Services of the nodes
+```bash
+rbcli service list                # services of this node
+rbcli service list <manager>      # services of another manager
+rbcli service list all            # services of every manager, one column per manager
+```
+
+## Status of the cluster of managers
+Every command, its output and how to fix what it finds: [docs/cluster_commands.md](docs/cluster_commands.md).
+Only in the managers. The commands that take `<node>|all` check this node without it. They exit with 1
+when they find a problem, so they can be used in scripts.
+```bash
+rbcli cluster status [-x]         # serf, member id, sync IP, chef server role, last chef run, topology (-x: versions)
+rbcli cluster versions [-d]       # redborder packages and cookbooks of every manager (-d: only the different ones)
+rbcli cluster members             # members of the cluster (cluster_members data bag)
+rbcli cluster members retire <manager> [-y]
+rbcli chef status [<node>|all] [-r N]   # last chef-client runs, and if one is running
+rbcli chef run [<node>|all] [-w]        # start a chef-client run (-w: wait and show the result)
+rbcli zookeeper status [<node>|all]     # without node, zkServer.sh status; with all, the ensemble
+rbcli kafka status [-l]           # brokers, partitions without leader or under replicated (-l: consumer lag)
+rbcli s3 status [-W]              # SeaweedFS cluster and a write test in the bucket (-W: no write test)
+rbcli vip list                    # virtual IPs: manager that has each one, keepalived priorities, real servers
+rbcli hosts check [<node>|all]    # /etc/hosts up to date and what <manager>.node resolves to
+```
