@@ -21,7 +21,7 @@ class NodeListCmd < CmdParse::Command
   def execute()
 
     utils = Utils.instance
-    nodes = utils.get_consul_members
+    nodes = utils.get_cluster_members
 
     if !nodes.empty? 
       # order alphabetically
@@ -42,7 +42,7 @@ class NodeListCmd < CmdParse::Command
         end
       end
     else
-      puts "Error: consul service not available"
+      puts "Error: serf service not available"
     end
   end
 end
