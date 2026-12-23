@@ -270,7 +270,7 @@ class ClusterMembersCmd < CmdParse::Command
 
   def initialize
     super('members', takes_commands: false)
-    short_desc('Members of the cluster: list, or retire <manager> for good')
+    short_desc('Members of the cluster: list, retire <manager> for good, or kafka (move the partitions of retired brokers)')
     options.on('-y', '--yes', 'retire: do not ask for confirmation (not for a manager alive in serf)') { $parser.data[:yes] = true }
   end
 
