@@ -9,25 +9,32 @@ class ServiceCmd < CmdParse::Command
     add_command(ServiceDisableCmd.new, default: false)
     add_command(ServiceStartCmd.new, default: false)
     add_command(ServiceStopCmd.new, default: false)
-    add_command(ServiceAllCmd.new, default: false)
   end
 end
 
-class ServiceAllCmd < CmdParse::Command
+# rbcli service list all: the services of every manager alive in serf, one column per manager.
+# Uses the options of service list (-q: no runtime, -n: no colors)
+class ServiceListAll
   RESET, GREEN, YELLOW, BLUE, RED, BLINK =
     "\e[0m", "\e[32m", "\e[33m", "\e[34m", "\e[31m", "\e[5m"
 
-  def initialize
-    $parser.data[:show_runtime] = true
-    $parser.data[:no_color]     = false
-    super('all', takes_commands: false)
-    short_desc('List all services on all managers')
-    options.on('-q', '--quiet',    'Hide runtime')        { $parser.data[:show_runtime] = false }
-    options.on('-n', '--no-color', 'Disable color output') { $parser.data[:no_color]     = true }
-  end
+  # Prefix of the lines of the remote script: any other output (warnings of systemctl, motd...) is
+  # ignored
+  LINE_PREFIX = 'RBSVC|'.freeze
+  # States that are not an end state: the service is starting, stopping or reloading
+  TRANSITIONS = { 'activating' => 'starting', 'deactivating' => 'stopping', 'reloading' => 'reloading' }.freeze
+  SSH_TIMEOUT = 5
+  HOST_TIMEOUT = 60
+  SERVICE_WIDTH = 30
+  STATUS_WIDTH = 14
+  RUNTIME_WIDTH = 20
+  # Between the columns of two managers
+  HOST_SEPARATOR = '  |  '.freeze
 
   def execute
     require 'net/ssh'
+    require 'shellwords'
+    require 'timeout'
     if $parser.data[:no_color]
       red = green = yellow = blue = reset = blink = ''
     else
@@ -44,118 +51,153 @@ class ServiceAllCmd < CmdParse::Command
     hosts = `serf members`.lines.map { |l| l.split.first if l.split[2] == 'alive' }.compact.sort
     return warn('No live managers found') if hosts.empty?
 
-    running = stopped = external = errors = 0
+    running = stopped = external = errors = changing = 0
 
-    services_esc = services.map { |s| Shellwords.escape(s) }.join(' ')
-    show_rt      = $parser.data[:show_runtime] ? '1' : '0'
-    remote = <<~BASH
-      services=(#{services_esc})
-      for s in "${services[@]}"; do
-        st=$(systemctl is-active "$s" 2>/dev/null || echo unknown)
-        st=$(echo "$st" | head -n 1)
-        en=$(systemctl is-enabled "$s" 2>/dev/null || echo disabled)
-        en=$(echo "$en" | head -n 1)
-        rt="N/A"
-        if [ "$st" = "active" ] && [ "#{show_rt}" = "1" ]; then
-          rt=$(systemctl status "$s" | grep 'Active:' | awk '{for(i=9;i<=NF;i++) printf $i " "; print ""}')
-        fi
-        printf "%s|%s|%s|%s\n" "$s" "$st" "$en" "$rt"
-      done
-    BASH
+    host_data, unreachable = collect_host_data(hosts, remote_script(services))
 
-    host_data = {}
-    hosts.each do |host|
-      Net::SSH.start(host, 'root',
-                     keys: ["/root/.ssh/rsa"],
-                     non_interactive: true,
-                     timeout: 5,
-                     verify_host_key: :never) do |ssh|
-        out = ssh.exec!(remote)
-        host_data[host] = out.lines.each_with_object({}) do |l, h|
-          svc, st, en, rt = l.chomp.split('|', 4)
-          h[svc] = [st, en, rt]
-        end
-      end
-    end
-
-    width = 30 + 35 * hosts.size
+    # Each manager: status and runtime (not with -q). The status column fits the manager name
+    show_rt      = $parser.data[:show_runtime]
+    status_width = [STATUS_WIDTH, hosts.map(&:size).max + 1].max
+    host_width   = status_width + (show_rt ? RUNTIME_WIDTH + 1 : 0)
+    width        = SERVICE_WIDTH + host_width * hosts.size + HOST_SEPARATOR.size * (hosts.size - 1)
     puts '-' * width
-    printf "%-30s", 'Service'
-    hosts.each { |h| printf "%-35s", h }
-    puts
+    print 'Service'.ljust(SERVICE_WIDTH)
+    puts(hosts.map { |h| show_rt ? h.ljust(status_width) + 'Runtime'.rjust(RUNTIME_WIDTH + 1) : h.ljust(host_width) }.join(HOST_SEPARATOR))
     puts '-' * width
 
     host_totals = Array.new(hosts.size, 0)
 
     services.each do |svc|
-      printf "%-30s", "#{svc}:"
-      hosts.each_with_index do |host, idx|
-        raw_st, raw_en, rt = host_data[host][svc] || ['unknown', 'unknown', 'N/A']
+      print "#{svc}:".ljust(SERVICE_WIDTH)
+      columns = hosts.each_with_index.map do |host, idx|
+        if host_data[host].nil?
+          raw_st, raw_en, rt = ['unreachable', 'unknown', 'N/A']
+        else
+          raw_st, raw_en, rt = host_data[host][svc] || ['unknown', 'unknown', 'N/A']
+        end
 
-        st = case
-          when raw_st == 'active'
-            'running'
-          when %w[inactive failed].include?(raw_st) && raw_en == 'disabled'
-            'not running'
-          when %w[inactive failed].include?(raw_st) && raw_en == 'enabled'
-            'not running!!'
-          else
-            'unknown'
-          end
+        st = service_state(raw_st, raw_en)
 
         if (external_services.include?(svc) && external_services[svc] == 'external') ||
            (svc.start_with?('seaweedfs-') && external_services['s3'] == 'external')
           st = 'external'
         end
 
-        if %w[running not running not running!! external].include?(st)
-          host_totals[idx] += 1
-        end
+        # Services whose state is known in this manager
+        host_totals[idx] += 1 unless %w[unknown unreachable].include?(st)
 
         case st
         when 'running'       then running += 1
         when 'not running'   then stopped += 1
         when 'external'      then external += 1
         when 'not running!!' then errors += 1
+        when *TRANSITIONS.values then changing += 1
         end
 
-        host_col_width     = 35
-        status_col_width   = 14
-        runtime_col_width  = host_col_width - status_col_width - 1
-
-        rt_str = rt.strip
+        rt_str = rt.to_s.strip
         rt_str = "N/A" if rt_str.empty?
 
-        status_str = st.ljust(status_col_width)
-        runtime_str = rt_str.rjust(runtime_col_width)
+        status_str = st.ljust(status_width)
+        runtime_str = ' ' + rt_str.rjust(RUNTIME_WIDTH)
 
         color = case st
-                when 'running'       then green
-                when 'not running'   then yellow
-                when 'not running!!' then red
-                else                    red
+                when 'running'           then green
+                when 'not running'       then yellow
+                when *TRANSITIONS.values then yellow
+                when 'external'          then blue
+                else                          red
                 end
 
-        if $parser.data[:show_runtime] && rt =~ /^\d+\s*s/
-          runtime_str = "#{blink}#{runtime_str}#{reset}"
-        else
-          runtime_str = "#{color}#{runtime_str}#{reset}"
-        end
+        # No color for the runtime (as in service list): it only blinks if the service has just started
+        runtime_str = "#{blink}#{runtime_str}#{reset}" if show_rt && rt =~ /^\d+\s*s/
         status_str = "#{color}#{status_str}#{reset}"
 
-        print status_str + runtime_str + "|"
+        show_rt ? status_str + runtime_str : status_str
       end
-      puts
+      puts columns.join(HOST_SEPARATOR)
     end
 
     puts '-' * width
-    printf "%-30s", 'Total:'
-    host_totals.each do |count|
-      printf "%-35s", count
-    end
-    puts
+    print 'Total:'.ljust(SERVICE_WIDTH)
+    puts(host_totals.map { |count| count.to_s.ljust(host_width) }.join(HOST_SEPARATOR).rstrip)
     puts '-' * width
-    printf("Running: %d  /  Stopped: %d  /  External: %d  /  Errors: %d\n", running, stopped, external, errors)
+    printf("Running: %d  /  Stopped: %d  /  External: %d  /  Errors: %d", running, stopped, external, errors)
+    printf("  /  Changing: %d", changing) if changing > 0
+    puts
+    unreachable.each { |host, error| puts "#{red}#{host} could not be checked: #{error}#{reset}" }
+  end
+
+  private
+
+  # One line per service: <prefix><service>|<active state>|<enabled state>|<runtime>. stderr goes
+  # to /dev/null: it would be mixed with the output (systemctl status warnings)
+  def remote_script(services)
+    services_esc = services.map { |s| Shellwords.escape(s) }.join(' ')
+    show_rt      = $parser.data[:show_runtime] ? '1' : '0'
+    <<~BASH
+      services=(#{services_esc})
+      for s in "${services[@]}"; do
+        st=$(systemctl is-active "$s" 2>/dev/null | head -n 1)
+        [ -z "$st" ] && st=unknown
+        en=$(systemctl is-enabled "$s" 2>/dev/null | head -n 1)
+        [ -z "$en" ] && en=disabled
+        rt="N/A"
+        if [ "$st" = "active" ] && [ "#{show_rt}" = "1" ]; then
+          rt=$(systemctl status "$s" 2>/dev/null | grep -m 1 'Active:' | awk '{for(i=9;i<=NF;i++) printf $i " "; print ""}')
+        fi
+        printf "#{LINE_PREFIX}%s|%s|%s|%s\\n" "$s" "$st" "$en" "$rt"
+      done
+    BASH
+  end
+
+  # { host => { service => [active state, enabled state, runtime] } } of every manager, in
+  # parallel, and { host => error } of the ones that could not be checked (their data is nil)
+  def collect_host_data(hosts, script)
+    results = {}
+    threads = hosts.map do |host|
+      Thread.new do
+        results[host] = begin
+          Timeout.timeout(HOST_TIMEOUT) { [host_services(host, script), nil] }
+        rescue Timeout::Error
+          [nil, "no answer in #{HOST_TIMEOUT}s"]
+        rescue StandardError => e
+          [nil, "#{e.class}: #{e.message}"]
+        end
+      end
+    end
+    threads.each(&:join)
+    host_data = hosts.to_h { |h| [h, results[h][0]] }
+    unreachable = hosts.map { |h| [h, results[h][1]] }.reject { |_h, e| e.nil? }.to_h
+    [host_data, unreachable]
+  end
+
+  # Only stdout of the remote script, and only its own lines
+  def host_services(host, script)
+    out = +''
+    Net::SSH.start(host, 'root',
+                   keys: ['/root/.ssh/rsa'],
+                   non_interactive: true,
+                   timeout: SSH_TIMEOUT,
+                   verify_host_key: :never) do |ssh|
+      ssh.exec!(script) { |_channel, stream, data| out << data if stream == :stdout }
+    end
+    out.lines.each_with_object({}) do |l, h|
+      next unless l.start_with?(LINE_PREFIX)
+
+      svc, st, en, rt = l.chomp.delete_prefix(LINE_PREFIX).split('|', 4)
+      h[svc] = [st, en, rt]
+    end
+  end
+
+  # running, not running (stopped and not enabled: static, disabled...), not running!! (stopped
+  # and enabled), starting/stopping/reloading, unreachable or unknown
+  def service_state(raw_st, raw_en)
+    return 'unreachable' if raw_st == 'unreachable'
+    return 'running' if raw_st == 'active'
+    return TRANSITIONS[raw_st] if TRANSITIONS.key?(raw_st)
+    return 'unknown' unless %w[inactive failed].include?(raw_st)
+
+    raw_en.to_s.start_with?('enabled') ? 'not running!!' : 'not running'
   end
 end
 
@@ -172,7 +214,7 @@ class ServiceListCmd < CmdParse::Command
     $parser.data[:show_memory] = true
     $parser.data[:no_color] = false
     super('list', takes_commands: false)
-    short_desc('List services from node')
+    short_desc('List services: of this node, of another manager (<node>) or of every manager (all)')
     options.on('-q', '--quiet', 'Show list without runtime or memory') {
       $parser.data[:show_runtime] = false
       $parser.data[:show_memory] = false
@@ -180,7 +222,41 @@ class ServiceListCmd < CmdParse::Command
     options.on('-n', '--no-color', 'Print without colors') { $parser.data[:no_color] = true }
   end
 
-  def execute()
+  # rbcli service list [<node>|all]
+  def execute(node = nil)
+    return ServiceListAll.new.execute if node && node.downcase == 'all'
+    return list_remote(node) if node && node != Socket.gethostname.split('.').first
+
+    list_local
+  end
+
+  # service list of another manager: run there, with the same options
+  def list_remote(node)
+    require 'net/ssh'
+    utils = Utils.instance
+    if utils.check_nodes(node).empty?
+      warn "#{node} is not a manager of the cluster (#{utils.get_cluster_members.sort.join(', ')} or all)"
+      exit 1
+    end
+
+    opts = []
+    opts << '-q' unless $parser.data[:show_runtime]
+    opts << '-n' if $parser.data[:no_color]
+    Net::SSH.start(node, 'root',
+                   keys: ['/root/.ssh/rsa'],
+                   non_interactive: true,
+                   timeout: ServiceListAll::SSH_TIMEOUT,
+                   verify_host_key: :never) do |ssh|
+      ssh.exec!("/usr/lib/redborder/bin/rbcli service list #{opts.join(' ')}".strip) do |_channel, stream, data|
+        stream == :stdout ? $stdout.print(data) : $stderr.print(data)
+      end
+    end
+  rescue StandardError => e
+    warn "#{node} could not be checked: #{e.class}: #{e.message}"
+    exit 1
+  end
+
+  def list_local
     utils = Utils.instance
     node_name = Socket.gethostname.split(".").first
 
