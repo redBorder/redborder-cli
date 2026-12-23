@@ -18,13 +18,8 @@ class ServiceListAll
   RESET, GREEN, YELLOW, BLUE, RED, BLINK =
     "\e[0m", "\e[32m", "\e[33m", "\e[34m", "\e[31m", "\e[5m"
 
-  # Prefix of the lines of the remote script: any other output (warnings of systemctl, motd...) is
-  # ignored
-  LINE_PREFIX = 'RBSVC|'.freeze
   # States that are not an end state: the service is starting, stopping or reloading
   TRANSITIONS = { 'activating' => 'starting', 'deactivating' => 'stopping', 'reloading' => 'reloading' }.freeze
-  SSH_TIMEOUT = 5
-  HOST_TIMEOUT = 60
   SERVICE_WIDTH = 30
   STATUS_WIDTH = 14
   RUNTIME_WIDTH = 20
@@ -42,6 +37,7 @@ class ServiceListAll
     end
 
     utils = Utils.instance
+    utils.require_manager!('rbcli service list all')
     node = utils.get_node(Socket.gethostname.split('.').first)
     @cached_cluster     = node['redborder']['managers_per_services']
     @cached_translation = node['redborder']['systemdservices']
@@ -145,48 +141,18 @@ class ServiceListAll
         if [ "$st" = "active" ] && [ "#{show_rt}" = "1" ]; then
           rt=$(systemctl status "$s" 2>/dev/null | grep -m 1 'Active:' | awk '{for(i=9;i<=NF;i++) printf $i " "; print ""}')
         fi
-        printf "#{LINE_PREFIX}%s|%s|%s|%s\\n" "$s" "$st" "$en" "$rt"
+        printf "#{Utils::LINE_PREFIX}%s|%s|%s|%s\\n" "$s" "$st" "$en" "$rt"
       done
     BASH
   end
 
-  # { host => { service => [active state, enabled state, runtime] } } of every manager, in
-  # parallel, and { host => error } of the ones that could not be checked (their data is nil)
+  # { host => { service => [active state, enabled state, runtime] } } of every manager (in
+  # parallel), and { host => error } of the ones that could not be checked (their data is nil)
   def collect_host_data(hosts, script)
-    results = {}
-    threads = hosts.map do |host|
-      Thread.new do
-        results[host] = begin
-          Timeout.timeout(HOST_TIMEOUT) { [host_services(host, script), nil] }
-        rescue Timeout::Error
-          [nil, "no answer in #{HOST_TIMEOUT}s"]
-        rescue StandardError => e
-          [nil, "#{e.class}: #{e.message}"]
-        end
-      end
-    end
-    threads.each(&:join)
-    host_data = hosts.to_h { |h| [h, results[h][0]] }
-    unreachable = hosts.map { |h| [h, results[h][1]] }.reject { |_h, e| e.nil? }.to_h
+    results = Utils.instance.run_on_managers(hosts, script)
+    host_data = results.map { |h, (lines, _e)| [h, lines && lines.map { |svc, st, en, rt| [svc, [st, en, rt]] }.to_h] }.to_h
+    unreachable = results.map { |h, (_l, e)| [h, e] }.reject { |_h, e| e.nil? }.to_h
     [host_data, unreachable]
-  end
-
-  # Only stdout of the remote script, and only its own lines
-  def host_services(host, script)
-    out = +''
-    Net::SSH.start(host, 'root',
-                   keys: ['/root/.ssh/rsa'],
-                   non_interactive: true,
-                   timeout: SSH_TIMEOUT,
-                   verify_host_key: :never) do |ssh|
-      ssh.exec!(script) { |_channel, stream, data| out << data if stream == :stdout }
-    end
-    out.lines.each_with_object({}) do |l, h|
-      next unless l.start_with?(LINE_PREFIX)
-
-      svc, st, en, rt = l.chomp.delete_prefix(LINE_PREFIX).split('|', 4)
-      h[svc] = [st, en, rt]
-    end
   end
 
   # running, not running (stopped and not enabled: static, disabled...), not running!! (stopped
@@ -245,7 +211,7 @@ class ServiceListCmd < CmdParse::Command
     Net::SSH.start(node, 'root',
                    keys: ['/root/.ssh/rsa'],
                    non_interactive: true,
-                   timeout: ServiceListAll::SSH_TIMEOUT,
+                   timeout: Utils::SSH_TIMEOUT,
                    verify_host_key: :never) do |ssh|
       ssh.exec!("/usr/lib/redborder/bin/rbcli service list #{opts.join(' ')}".strip) do |_channel, stream, data|
         stream == :stdout ? $stdout.print(data) : $stderr.print(data)

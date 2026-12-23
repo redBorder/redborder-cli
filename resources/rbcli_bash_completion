@@ -9,18 +9,34 @@ _rbcli()
     prev="${COMP_WORDS[COMP_CWORD-1]}"
 
     # Available top-level commands
-    opts="check memcached node rails service setup update vortex zookeeper help version"
+    opts="check chef cluster hosts kafka memcached node rails s3 service setup update vip vortex zookeeper help version"
 
     # Sub-commands
     check_opts="status list help"
+    chef_opts="status run"
+    cluster_opts="status versions members"
+    hosts_opts="check"
+    kafka_opts="status"
+    s3_opts="status"
+    vip_opts="list"
     memcached_opts="status keys values"
     node_opts="list execute copy"
     rails_opts="console"
-    service_opts="list enable disable start stop all"
+    service_opts="list enable disable start stop"
     setup_opts="wizard network dns segments"
 #    test_opts="sub"
     vortex_opts="status pipelines pipeline"
     zookeeper_opts="status clean"
+    chef_status_opts="--runs -r --no-color -n"
+    chef_run_opts="--wait -w --no-color -n"
+    cluster_status_opts="--extended -x --no-color -n"
+    cluster_versions_opts="--differences -d --no-color -n"
+    cluster_members_opts="list retire --yes -y"
+    hosts_check_opts="--no-color -n"
+    kafka_status_opts="--lag -l --no-color -n"
+    s3_status_opts="--verbose -v --no-write -W --no-color -n"
+    vip_list_opts="--no-color -n"
+    zookeeper_status_opts="--no-color -n"
 
     # Options for commands and sub-commands
     check_status_opts="-c --colorless -e --extended -q --quiet -s --service -o --output_file -u --upload -k --keep"
@@ -29,7 +45,6 @@ _rbcli()
     memcached_values_opts="--invert-match -v"
     node_list_opts="--alphabetically -a --compact -c --extend -x"
     service_list_opts="--quiet -q --no-color -n"
-    service_all_opts="--quiet -q --no-color -n"
 #    test_sub_opts="--example -x"
     update_opts="--list -l --release -r --mirror -m --yes -y"
     zookeeper_clean_opts="--kafka -k --force -f --consumer -c --druid -d --reassign-partitions -p"
@@ -37,6 +52,9 @@ _rbcli()
     # Global options
     global_opts="-V --verbose -h --help -v --version"
 
+
+    # Managers alive in serf and all, for the commands that take <node>|all
+    managers="$(serf members -status alive 2>/dev/null | awk '{print $1}') all"
 
     if [ "$COMP_CWORD" -eq 1 ]; then #first command
       COMPREPLY=( $(compgen -W "${opts}" -- ${cur}) )
@@ -102,10 +120,7 @@ _rbcli()
             else
                 case "${COMP_WORDS[2]}" in
                     list)
-                        COMPREPLY=( $(compgen -W "${service_list_opts}" -- ${cur}) )
-                        ;;
-                    all)
-                        COMPREPLY=( $(compgen -W "${service_all_opts}" -- ${cur}) )
+                        COMPREPLY=( $(compgen -W "${service_list_opts} ${managers}" -- ${cur}) )
                         ;;
                 esac
             fi
@@ -137,7 +152,73 @@ _rbcli()
                     clean)
                         COMPREPLY=( $(compgen -W "${zookeeper_clean_opts}" -- ${cur}) )
                         ;;
+                    status)
+                        COMPREPLY=( $(compgen -W "${zookeeper_status_opts} ${managers}" -- ${cur}) )
+                        ;;
                 esac
+            fi
+            ;;
+        chef)
+            if [ "$COMP_CWORD" -eq 2 ]; then
+                COMPREPLY=( $(compgen -W "${chef_opts}" -- ${cur}) )
+            else
+                case "${COMP_WORDS[2]}" in
+                    status)
+                        COMPREPLY=( $(compgen -W "${chef_status_opts} ${managers}" -- ${cur}) )
+                        ;;
+                    run)
+                        COMPREPLY=( $(compgen -W "${chef_run_opts} ${managers}" -- ${cur}) )
+                        ;;
+                esac
+            fi
+            ;;
+        cluster)
+            if [ "$COMP_CWORD" -eq 2 ]; then
+                COMPREPLY=( $(compgen -W "${cluster_opts}" -- ${cur}) )
+            else
+                case "${COMP_WORDS[2]}" in
+                    status)
+                        COMPREPLY=( $(compgen -W "${cluster_status_opts}" -- ${cur}) )
+                        ;;
+                    versions)
+                        COMPREPLY=( $(compgen -W "${cluster_versions_opts}" -- ${cur}) )
+                        ;;
+                    members)
+                        if [ "${COMP_WORDS[3]}" == "retire" ] && [ "$COMP_CWORD" -eq 4 ]; then
+                            COMPREPLY=( $(compgen -W "$(serf members 2>/dev/null | awk '{print $1}')" -- ${cur}) )
+                        else
+                            COMPREPLY=( $(compgen -W "${cluster_members_opts}" -- ${cur}) )
+                        fi
+                        ;;
+                esac
+            fi
+            ;;
+        hosts)
+            if [ "$COMP_CWORD" -eq 2 ]; then
+                COMPREPLY=( $(compgen -W "${hosts_opts}" -- ${cur}) )
+            else
+                COMPREPLY=( $(compgen -W "${hosts_check_opts} ${managers}" -- ${cur}) )
+            fi
+            ;;
+        kafka)
+            if [ "$COMP_CWORD" -eq 2 ]; then
+                COMPREPLY=( $(compgen -W "${kafka_opts}" -- ${cur}) )
+            else
+                COMPREPLY=( $(compgen -W "${kafka_status_opts}" -- ${cur}) )
+            fi
+            ;;
+        s3)
+            if [ "$COMP_CWORD" -eq 2 ]; then
+                COMPREPLY=( $(compgen -W "${s3_opts}" -- ${cur}) )
+            else
+                COMPREPLY=( $(compgen -W "${s3_status_opts}" -- ${cur}) )
+            fi
+            ;;
+        vip)
+            if [ "$COMP_CWORD" -eq 2 ]; then
+                COMPREPLY=( $(compgen -W "${vip_opts}" -- ${cur}) )
+            else
+                COMPREPLY=( $(compgen -W "${vip_list_opts}" -- ${cur}) )
             fi
             ;;
         help)
