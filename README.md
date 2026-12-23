@@ -82,6 +82,7 @@ rbcli cluster status [-x]         # serf, member id, sync IP, chef server role, 
 rbcli cluster versions [-d]       # redborder packages and cookbooks of every manager (-d: only the different ones)
 rbcli cluster members             # members of the cluster (cluster_members data bag)
 rbcli cluster members retire <manager> [-y]
+rbcli cluster members kafka [-y]        # move the kafka partitions of retired managers to the brokers of the cluster
 rbcli chef status [<node>|all] [-r N]   # last chef-client runs, and if one is running
 rbcli chef run [<node>|all] [-w]        # start a chef-client run (-w: wait and show the result)
 rbcli zookeeper status [<node>|all]     # without node, zkServer.sh status; with all, the ensemble

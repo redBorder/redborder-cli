@@ -112,8 +112,26 @@ after the retired one is switched off or reinstalled. It asks for confirmation; 
 that is still alive in serf: then its name has to be typed. Its chef node, client and role are saved in
 `/var/lib/redborder/retired_managers/<manager>_<date>` and deleted from the chef server.
 
-> Before retiring a manager, check `rbcli kafka status`: the kafka partitions that are only in its broker are lost
-> (see [Partitions in a broker that left the cluster](#partitions-in-a-broker-that-left-the-cluster)).
+At the end, `retire` offers to move the kafka partitions of the retired manager to the other brokers: the
+partitions that were only in its broker are lost otherwise (see
+[Partitions in a broker that left the cluster](#partitions-in-a-broker-that-left-the-cluster)).
+
+`rbcli cluster members kafka [-y]` does only that, at any time (redborder-manager 13.3.0 or later):
+
+```
+# rbcli cluster members kafka
+kafka: 62 partitions have replicas in brokers that are not in the cluster (brokers: 1001,1004).
+  62 of them have no leader: nothing can be written or read in them. They get a new
+  leader in the brokers of the cluster and start empty: their data was only in those brokers.
+    __consumer_offsets             25 partitions
+    rb_bi                          1 partitions
+    ...
+Move them to the brokers of the cluster now? (y/n): y
+  reassignments in progress cancelled: 1
+  reassignment started: 62 partitions
+  leaders elected for the partitions without leader
+  done: every partition is in the brokers of the cluster
+```
 
 ## rbcli chef status
 
@@ -250,6 +268,15 @@ ERROR   62 partitions without leader (no data can be written or read in them): t
 ```
 
 To fix it, in a manager (the data of those partitions was only in the retired broker: it is lost in any case):
+
+```
+rbcli cluster members kafka
+```
+
+It runs `rb_cluster_members.sh kafka` (redborder-manager 13.3.0 or later; `-y` does not ask, and
+`rb_cluster_members.sh kafka -t <topic>` acts only on one topic). The plan it applies is saved in
+`/var/log/kafka_reassign_retired_<date>.json`. These are the steps it does, to do them by hand with an older
+redborder-manager:
 
 1. If `kafka-reassign-partitions --bootstrap-server kafka.service:9092 --list` shows reassignments to brokers that
    are not in the cluster any more, cancel them first (`--cancel` with a json file with those partitions and their

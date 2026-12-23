@@ -31,7 +31,7 @@ _rbcli()
     chef_run_opts="--wait -w --no-color -n"
     cluster_status_opts="--extended -x --no-color -n"
     cluster_versions_opts="--differences -d --no-color -n"
-    cluster_members_opts="list retire --yes -y"
+    cluster_members_opts="list retire kafka --yes -y"
     hosts_check_opts="--no-color -n"
     kafka_status_opts="--lag -l --no-color -n"
     s3_status_opts="--verbose -v --no-write -W --no-color -n"
