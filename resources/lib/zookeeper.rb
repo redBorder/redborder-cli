@@ -151,7 +151,7 @@ class ZookeeperCleanCmd < CmdParse::Command
     if $parser.data[:clean_kafka]
         puts "deleting kafka data on disk"
         nodes.each do |n|
-            utils.remote_cmd(n, "rm -rf /tmp/kafka/* &>/dev/null")
+            utils.remote_cmd(n, "rm -rf /var/lib/kafka/* /tmp/kafka/* &>/dev/null")
         end
     end
 
