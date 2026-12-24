@@ -143,6 +143,7 @@ class ZookeeperCleanCmd < CmdParse::Command
 
     puts "deleting all zookeeper data on disk"
     nodes.each do |n|
+        utils.remote_cmd(n, "rm -rf /var/lib/zookeeper/version-2/* &>/dev/null")
         utils.remote_cmd(n, "rm -rf /tmp/zookeeper/version-2/* &>/dev/null")
         utils.remote_cmd(n, "rm -rf /tmp/zookeeper2/version-2/* &>/dev/null")
     end
