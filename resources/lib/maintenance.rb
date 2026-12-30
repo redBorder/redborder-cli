@@ -13,16 +13,20 @@ module Maintenance
   COOKIE = 'rb_maintenance'.freeze
   BYPASS_PATH = '/rb-maintenance'.freeze
   LOGO = '/var/www/rb-rails/public/images/logowhite.png'.freeze # the logo of the login page
-  # reason => [title, default message]
+  # reason => [title, default message]. The page is seen by the users: a positive tone, also when
+  # the reason is an incident (the reason is not shown, only its title and message)
   REASONS = {
-    'update' => ['Update in progress',
-                 'The platform is being updated to a new version. It will be available again in a few minutes.'],
+    'update' => ['Updating to a new version',
+                 'We are updating the platform with new features and improvements. ' \
+                 'It will be available again in a few minutes.'],
     'maintenance' => ['Scheduled maintenance',
-                      'The platform is under scheduled maintenance. It will be available again when it ends.'],
-    'incident' => ['Service incident',
-                   'We are working to restore the service as soon as possible.'],
-    'support' => ['Support intervention in progress',
-                  'The support team is working on the platform. It will be available again shortly.']
+                      'We are carrying out scheduled maintenance to keep the platform running at its best. ' \
+                      'It will be available again when it ends.'],
+    'incident' => ["We'll be right back",
+                   'We are working on the platform so that it is available again as soon as possible.'],
+    'support' => ['Improving your service',
+                  'Our support team is working on the platform to keep it running at its best. ' \
+                  'It will be available again shortly.']
   }.freeze
   DEFAULT_REASON = 'update'.freeze
 
@@ -120,7 +124,7 @@ module Maintenance
         <p>#{h[info[:message]]}</p>
         #{until_line}
         #{contact_line}
-        <p class="since">Since #{h[info[:since]]} &middot; this page reloads every minute</p>
+        <p class="since">Thank you for your patience &middot; since #{h[info[:since]]} &middot; this page reloads every minute</p>
       </main>
       </body>
       </html>
