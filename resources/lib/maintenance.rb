@@ -1,6 +1,7 @@
 require "#{File.dirname(__FILE__)}/utils.rb" # same path as rbcli.rb, not the real one: loaded once
 
-# Maintenance mode of the webui, for the updates of the cluster. The webui vhost of nginx includes
+# Maintenance mode of the webui: for the updates of the cluster, a scheduled maintenance, an
+# incident or a support intervention (--reason, each one with its title and message). The webui vhost of nginx includes
 # /etc/nginx/maintenance.d/*.conf (cookbook-webui): "on" writes there, in every manager, a server
 # snippet that answers 503 with a maintenance page (JSON for the API) and reloads nginx; "off"
 # deletes it. nginx serves the page, so it is shown also while the webui is stopped or restarting.
@@ -11,7 +12,19 @@ module Maintenance
   VHOST = '/etc/nginx/conf.d/webui.conf'.freeze
   COOKIE = 'rb_maintenance'.freeze
   BYPASS_PATH = '/rb-maintenance'.freeze
-  DEFAULT_MESSAGE = 'The platform is being updated. It will be available again in a few minutes.'.freeze
+  LOGO = '/var/www/rb-rails/public/images/logowhite.png'.freeze # the logo of the login page
+  # reason => [title, default message]
+  REASONS = {
+    'update' => ['Update in progress',
+                 'The platform is being updated to a new version. It will be available again in a few minutes.'],
+    'maintenance' => ['Scheduled maintenance',
+                      'The platform is under scheduled maintenance. It will be available again when it ends.'],
+    'incident' => ['Service incident',
+                   'We are working to restore the service as soon as possible.'],
+    'support' => ['Support intervention in progress',
+                  'The support team is working on the platform. It will be available again shortly.']
+  }.freeze
+  DEFAULT_REASON = 'update'.freeze
 
   module_function
 
@@ -60,9 +73,22 @@ module Maintenance
     NGINX
   end
 
-  def page(message, since)
+  # The logo of the webui, embedded: the page works also without the webui (nil without it)
+  def logo_data_uri
+    require 'base64'
+    "data:image/png;base64,#{Base64.strict_encode64(File.binread(LOGO))}"
+  rescue StandardError
+    nil
+  end
+
+  # Corporate colors of the webui (themes/colors.scss): $deep_black, $white, $gray and $orange
+  def page(info)
     require 'cgi'
-    msg = CGI.escapeHTML(message)
+    h = ->(t) { CGI.escapeHTML(t.to_s) }
+    logo = logo_data_uri
+    brand = logo ? %(<img class="logo" alt="redborder" src="#{logo}">) : '<div class="wordmark">redborder</div>'
+    until_line = info[:until] ? %(<p class="until">Expected to be available again at <b>#{h[info[:until]]}</b>.</p>) : ''
+    contact_line = info[:contact] ? %(<p class="contact">Contact: #{h[info[:contact]]}</p>) : ''
     <<~HTML
       <!DOCTYPE html>
       <html lang="en">
@@ -70,37 +96,61 @@ module Maintenance
       <meta charset="utf-8">
       <meta name="viewport" content="width=device-width, initial-scale=1">
       <meta http-equiv="refresh" content="60">
-      <title>Redborder - Maintenance</title>
+      <title>Redborder - #{h[info[:title]]}</title>
       <style>
-        body { margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
-               font-family: -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-               background: #f4f5f7; color: #1f2933; }
-        main { max-width: 32rem; margin: 1.5rem; padding: 2.5rem; background: #fff; border-radius: 8px;
-               box-shadow: 0 1px 3px rgba(0, 0, 0, .12); text-align: center; }
-        h1 { margin: 0 0 1rem; font-size: 1.5rem; }
-        p { margin: 0 0 1rem; line-height: 1.5; }
-        .since { color: #616e7c; font-size: .875rem; margin: 0; }
-        @media (prefers-color-scheme: dark) {
-          body { background: #12161b; color: #e4e7eb; }
-          main { background: #1f2933; box-shadow: none; }
-          .since { color: #9aa5b1; }
-        }
+        body { margin: 0; min-height: 100vh; display: flex; flex-direction: column; align-items: center;
+               justify-content: center; background: #222222; color: #f5f5f5;
+               font-family: "Open Sans", -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+        .logo { width: 260px; max-width: 70vw; height: auto; margin-bottom: 2.5rem; }
+        .wordmark { font-size: 2.5rem; font-weight: 700; letter-spacing: .02em; margin-bottom: 2.5rem; }
+        main { max-width: 34rem; margin: 0 1.5rem; padding: 2rem 2.5rem; background: #2c2c2c;
+               border-top: 4px solid #f26e57; border-radius: 6px; text-align: center;
+               box-shadow: 0 10px 30px rgba(0, 0, 0, .35); }
+        h1 { margin: 0 0 1rem; font-size: 1.4rem; font-weight: 600; color: #f26e57; }
+        p { margin: 0 0 .9rem; line-height: 1.55; }
+        .until b { color: #f26e57; }
+        .contact { color: #f5f5f5; }
+        .since { color: #adadad; font-size: .85rem; margin: 1.2rem 0 0; }
       </style>
       </head>
       <body>
+      #{brand}
       <main>
-        <h1>Maintenance in progress</h1>
-        <p>#{msg}</p>
-        <p class="since">Since #{since}. This page reloads every minute.</p>
+        <h1>#{h[info[:title]]}</h1>
+        <p>#{h[info[:message]]}</p>
+        #{until_line}
+        #{contact_line}
+        <p class="since">Since #{h[info[:since]]} &middot; this page reloads every minute</p>
       </main>
       </body>
       </html>
     HTML
   end
 
-  def json(message, since, retry_after)
+  def json(info, retry_after)
     require 'json'
-    JSON.generate(error: 'maintenance', message: message, since: since, retry_after: retry_after) + "\n"
+    data = { error: 'maintenance', reason: info[:reason], title: info[:title], message: info[:message],
+             since: info[:since], until: info[:until], contact: info[:contact], retry_after: retry_after }
+    "#{JSON.generate(data.compact)}\n"
+  end
+
+  # HH:MM (today, or tomorrow if it already passed) or YYYY-MM-DD HH:MM, local time: [Time, text]
+  def parse_until(text)
+    return nil if text.to_s.strip.empty?
+
+    t = text.strip
+    now = Time.now
+    time = if t.match?(/\A\d{1,2}:\d{2}\z/)
+             hh, mm = t.split(':').map(&:to_i)
+             x = Time.new(now.year, now.month, now.day, hh, mm)
+             x < now ? x + 86_400 : x
+           elsif t.match?(/\A\d{4}-\d{2}-\d{2} \d{1,2}:\d{2}\z/)
+             d, hm = t.split(' ')
+             Time.new(*d.split('-').map(&:to_i), *hm.split(':').map(&:to_i))
+           end
+    raise ArgumentError, "--until: use HH:MM or 'YYYY-MM-DD HH:MM', not #{t}" if time.nil?
+
+    [time, time.strftime('%Y-%m-%d %H:%M %Z')]
   end
 
   # Writes the files and reloads nginx; with an invalid configuration it deletes them again
@@ -213,11 +263,11 @@ class MaintenanceStatusCmd < CmdParse::Command
     states = Maintenance.states(utils, Maintenance.managers(utils))
     rows = states.map do |host, (state, info)|
       cell = { 'on' => ['on', :yellow], 'off' => ['off', :green] }[state] || [state, :red]
-      next [host, cell, '-', info.to_s] unless info.is_a?(Hash) # unreachable: the error
+      next [host, cell, '-', '-', '-', info.to_s] unless info.is_a?(Hash) # unreachable: the error
 
-      [host, cell, info['since'] || '-', info['message'] || '-']
+      [host, cell, info['reason'] || '-', info['since'] || '-', info['until'] || '-', info['message'] || '-']
     end
-    RbcliTable.print_table(%w[Manager Maintenance Since Message], rows)
+    RbcliTable.print_table(%w[Manager Maintenance Reason Since Until Message], rows)
     on = states.select { |_h, (s, _i)| s == 'on' }
     return if on.empty?
 
@@ -227,16 +277,27 @@ class MaintenanceStatusCmd < CmdParse::Command
   end
 end
 
-# rbcli maintenance on [-m MESSAGE] [-r MINUTES]: maintenance page in the webui of every manager
+# rbcli maintenance on [-R REASON] [-m MESSAGE] [-u UNTIL] [-c CONTACT] [-r MINUTES]: maintenance page
+# in the webui of every manager
 class MaintenanceOnCmd < CmdParse::Command
   def initialize
     $parser.data[:no_color] = false
-    $parser.data[:message] = Maintenance::DEFAULT_MESSAGE
-    $parser.data[:retry] = 10
+    $parser.data[:reason] = Maintenance::DEFAULT_REASON
     super('on', takes_commands: false)
     short_desc('Show the maintenance page in the webui of every manager')
-    options.on('-m', '--message MESSAGE', 'Message of the page') { |m| $parser.data[:message] = m }
-    options.on('-r', '--retry MINUTES', Integer, 'Minutes in the Retry-After of the answers (default 10)') do |r|
+    options.on('-R', '--reason REASON', Maintenance::REASONS.keys,
+               "Reason: #{Maintenance::REASONS.keys.join(', ')} (default #{Maintenance::DEFAULT_REASON}): " \
+               'title and default message of the page') { |r| $parser.data[:reason] = r }
+    options.on('-m', '--message MESSAGE', 'Message of the page, instead of the one of the reason') do |m|
+      $parser.data[:message] = m
+    end
+    options.on('-u', '--until TIME', "Expected end: HH:MM or 'YYYY-MM-DD HH:MM' (shown in the page)") do |u|
+      $parser.data[:until] = u
+    end
+    options.on('-c', '--contact CONTACT', 'Contact shown in the page (support email or phone)') do |c|
+      $parser.data[:contact] = c
+    end
+    options.on('-r', '--retry MINUTES', Integer, 'Retry-After of the answers (default: until --until, or 10)') do |r|
       $parser.data[:retry] = r
     end
     options.on('-n', '--no-color', 'Print without colors') { $parser.data[:no_color] = true }
@@ -246,18 +307,34 @@ class MaintenanceOnCmd < CmdParse::Command
     require 'securerandom'
     utils = Utils.instance
     utils.require_manager!('rbcli maintenance on')
+    reason = $parser.data[:reason]
+    title, default_message = Maintenance::REASONS[reason]
+    begin
+      until_time, until_text = Maintenance.parse_until($parser.data[:until])
+    rescue ArgumentError => e
+      warn e.message
+      exit 1
+    end
+    message = $parser.data[:message].to_s.strip
+    message = default_message if message.empty?
+    contact = $parser.data[:contact].to_s.strip
+    retry_after = if $parser.data[:retry]
+                    [$parser.data[:retry].to_i, 1].max * 60
+                  elsif until_time
+                    [(until_time - Time.now).to_i, 60].max
+                  else
+                    600
+                  end
+    info = { reason: reason, title: title, message: message, since: Time.now.strftime('%Y-%m-%d %H:%M %Z'),
+             until: until_text, contact: contact.empty? ? nil : contact }
     hosts = Maintenance.managers(utils)
     # The same token in every manager, and the one already in use if it is on: the cookie of the
     # administrator keeps working behind the virtual IP and when the message changes
     token = Maintenance.states(utils, hosts).values.map { |(_s, i)| i.is_a?(Hash) ? i['token'] : nil }
                        .find { |t| t.to_s.match?(/\A\h{32}\z/) } || SecureRandom.hex(16)
-    since = Time.now.utc.strftime('%Y-%m-%d %H:%M UTC')
-    message = $parser.data[:message].to_s.strip
-    message = Maintenance::DEFAULT_MESSAGE if message.empty?
-    retry_after = [$parser.data[:retry].to_i, 1].max * 60
     files = {
-      'maintenance.html' => Maintenance.page(message, since),
-      'maintenance.json' => Maintenance.json(message, since, retry_after),
+      'maintenance.html' => Maintenance.page(info),
+      'maintenance.json' => Maintenance.json(info, retry_after),
       'token' => "#{token}\n",
       'webui.conf' => Maintenance.snippet(token, retry_after) # the last one: it enables the page
     }

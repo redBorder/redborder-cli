@@ -28,7 +28,8 @@ _rbcli()
     vortex_opts="status pipelines pipeline"
     zookeeper_opts="status clean"
     maintenance_opts="status on off"
-    maintenance_on_opts="--message -m --retry -r --no-color -n"
+    maintenance_on_opts="--reason -R --message -m --until -u --contact -c --retry -r --no-color -n"
+    maintenance_reasons="update maintenance incident support"
     chef_status_opts="--runs -r --no-color -n"
     chef_run_opts="--wait -w --no-color -n"
     cluster_status_opts="--extended -x --no-color -n"
@@ -152,7 +153,10 @@ _rbcli()
             else
                 case "${COMP_WORDS[2]}" in
                     on)
-                        COMPREPLY=( $(compgen -W "${maintenance_on_opts}" -- ${cur}) )
+                        case "${prev}" in
+                            --reason|-R) COMPREPLY=( $(compgen -W "${maintenance_reasons}" -- ${cur}) ) ;;
+                            *) COMPREPLY=( $(compgen -W "${maintenance_on_opts}" -- ${cur}) ) ;;
+                        esac
                         ;;
                     status|off)
                         COMPREPLY=( $(compgen -W "--no-color -n" -- ${cur}) )
