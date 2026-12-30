@@ -138,14 +138,13 @@ class ZookeeperCleanCmd < CmdParse::Command
     puts "stopping services in all nodes"
     service_stop_cmd.execute("all","druid-realtime","druid-indexer","druid-overlord","druid-coordinator","druid-historical","druid-broker","redborder-monitor","webui", "n2klocd","freeradius","redborder-social","nmspd","snmpd","redborder-vortex","kafka", "http2k", "redborder-netflow2kafka", "redborder-sflow2kafka")
     puts "stopping zookeeper in all nodes"
-    service_stop_cmd.execute("all","zookeeper","zookeeper2")
+    service_stop_cmd.execute("all","zookeeper")
  
 
     puts "deleting all zookeeper data on disk"
     nodes.each do |n|
         utils.remote_cmd(n, "rm -rf /var/lib/zookeeper/version-2/* &>/dev/null")
         utils.remote_cmd(n, "rm -rf /tmp/zookeeper/version-2/* &>/dev/null")
-        utils.remote_cmd(n, "rm -rf /tmp/zookeeper2/version-2/* &>/dev/null")
     end
     
     if $parser.data[:clean_kafka]
@@ -156,13 +155,12 @@ class ZookeeperCleanCmd < CmdParse::Command
     end
 
     puts "start zookeeper service"
-    service_start_cmd.execute("all", "zookeeper","zookeeper2")
+    service_start_cmd.execute("all", "zookeeper")
     sleep(10)
     puts "start kafka service"
     service_start_cmd.execute("all", "kafka")
     sleep(10)
     # TODO : create topics via rbcli command
-    puts "start kafka service"
     puts "creating kafka topics"
     utils.remote_cmd(Socket.gethostname.split(".").first,"/usr/lib/redborder/bin/rb_create_topics")
     if $parser.data[:reassign_partitions]
