@@ -12,8 +12,15 @@ class Utils
 
   end
 
+  SSH_OPTS = %w[-o ConnectTimeout=5 -o LogLevel=quiet -o UserKnownHostsFile=/dev/null
+                -o PasswordAuthentication=no -o StrictHostKeyChecking=no -i /root/.ssh/rsa].freeze
+
+  # Runs cmd on node. ssh is called without a local shell, so the command (globs,
+  # redirections, pipes) is interpreted by the shell of the remote node: with
+  # system("ssh ... " + cmd), "rm -rf /var/lib/kafka/*" was expanded with the files
+  # of the local node and left the other files of the remote one
   def remote_cmd(node, *cmd)
-    ret = system("ssh -o ConnectTimeout=5 -o LogLevel=quiet -o UserKnownHostsFile=/dev/null -o PasswordAuthentication=no -o StrictHostKeyChecking=no -i /root/.ssh/rsa root@#{node} " + cmd.join(' '))
+    system('ssh', *SSH_OPTS, "root@#{node}", cmd.join(' '))
   end
 
   def remote_copy(node, path)

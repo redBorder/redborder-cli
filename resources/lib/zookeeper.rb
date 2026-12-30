@@ -143,14 +143,14 @@ class ZookeeperCleanCmd < CmdParse::Command
 
     puts "deleting all zookeeper data on disk"
     nodes.each do |n|
-        utils.remote_cmd(n, "rm -rf /var/lib/zookeeper/version-2/* &>/dev/null")
-        utils.remote_cmd(n, "rm -rf /tmp/zookeeper/version-2/* &>/dev/null")
+        # find instead of a glob: it also takes the hidden files and has no limit of arguments
+        utils.remote_cmd(n, "find /var/lib/zookeeper/version-2 /tmp/zookeeper/version-2 -mindepth 1 -maxdepth 1 -exec rm -rf -- {} + &>/dev/null")
     end
     
     if $parser.data[:clean_kafka]
         puts "deleting kafka data on disk"
         nodes.each do |n|
-            utils.remote_cmd(n, "rm -rf /var/lib/kafka/* /tmp/kafka/* &>/dev/null")
+            utils.remote_cmd(n, "find /var/lib/kafka /tmp/kafka -mindepth 1 -maxdepth 1 -exec rm -rf -- {} + &>/dev/null")
         end
     end
 
