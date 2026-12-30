@@ -9,7 +9,7 @@ _rbcli()
     prev="${COMP_WORDS[COMP_CWORD-1]}"
 
     # Available top-level commands
-    opts="check chef cluster hosts kafka memcached node rails s3 service setup update vip vortex zookeeper help version"
+    opts="check chef cluster hosts kafka maintenance memcached node rails s3 service setup update vip vortex zookeeper help version"
 
     # Sub-commands
     check_opts="status list help"
@@ -27,6 +27,8 @@ _rbcli()
 #    test_opts="sub"
     vortex_opts="status pipelines pipeline"
     zookeeper_opts="status clean"
+    maintenance_opts="status on off"
+    maintenance_on_opts="--message -m --retry -r --no-color -n"
     chef_status_opts="--runs -r --no-color -n"
     chef_run_opts="--wait -w --no-color -n"
     cluster_status_opts="--extended -x --no-color -n"
@@ -144,6 +146,20 @@ _rbcli()
         #         esac
         #     fi
         #     ;;
+        maintenance)
+            if [ "$COMP_CWORD" -eq 2 ]; then
+                COMPREPLY=( $(compgen -W "${maintenance_opts}" -- ${cur}) )
+            else
+                case "${COMP_WORDS[2]}" in
+                    on)
+                        COMPREPLY=( $(compgen -W "${maintenance_on_opts}" -- ${cur}) )
+                        ;;
+                    status|off)
+                        COMPREPLY=( $(compgen -W "--no-color -n" -- ${cur}) )
+                        ;;
+                esac
+            fi
+            ;;
         zookeeper)
             if [ "$COMP_CWORD" -eq 2 ]; then
                 COMPREPLY=( $(compgen -W "${zookeeper_opts}" -- ${cur}) )
