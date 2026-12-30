@@ -28,7 +28,7 @@ module Maintenance
                   'Our support team is working on the platform to keep it running at its best. ' \
                   'It will be available again shortly.']
   }.freeze
-  DEFAULT_REASON = 'update'.freeze
+  DEFAULT_REASON = 'maintenance'.freeze
 
   module_function
 
